@@ -18,12 +18,26 @@ ifeq ($(filter MINGW% MSYS%, $(uname)), $(uname))
   system = Windows
 endif
 
+# IDN network protocol sources
+helios.class.sources += src/sdk/idn/idn.cpp src/sdk/idn/idnServerList.cpp
+ifeq ($(system), Windows)
+  helios.class.sources += src/sdk/idn/plt-windows.cpp
+else
+  helios.class.sources += src/sdk/idn/plt-posix.cpp
+endif
+
+# libusb — bundled binaries
 ifeq ($(system), Darwin)
-	ldlibs =  libusb-1.0.0.dylib
+	ldlibs = libusb-1.0.0.dylib
 else
 	ldlibs = -lusb-1.0
 endif
 
-ldflags = -Wl,-rpath,./
+ldflags = -Wl,-rpath,@loader_path/
+
+# pd-lib-builder 0.5.1 defaults to i386+x86_64 on Darwin; i386 is dead
+ifeq ($(system), Darwin)
+  override arch = x86_64 arm64
+endif
 
 include src/pd-lib-builder/Makefile.pdlibbuilder

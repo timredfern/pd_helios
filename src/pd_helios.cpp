@@ -1,130 +1,128 @@
 /*
  * pd_helios
- * © 2019 Tim Redfern
+ * © 2019-2026 Tim Redfern
  * licenced under the LGPL v3.0
  * see LICENSE
  */
 
- #include "pd_helios.h"
+#include "pd_helios.h"
 
 #define _USE_MATH_DEFINES
- 
+
 #include <cmath>
 
-#define RAD_2_DEG 180.0 / M_PI
+#define RAD_2_DEG (180.0f / (float)M_PI)
 
 using namespace std;
 
-static float getLineDegreesAtIndex(vector <point> &line,int i){
-	//return angle between this point and the next
-	if ((i<1)||(i>(line.size()-2))){
-		return 0.0f;
-	}
-	//https://stackoverflow.com/questions/14066933/direct-way-of-computing-clockwise-angle-between-2-vectors
-
-	// dot product between [x1, y1] and [x2, y2]
-	// dot = x1*x2 + y1*y2
-	
-	float dot = ((line[i].x-line[i-1].x)*(line[i+1].x-line[i].x)) + 
-		((line[i].y-line[i-1].y)*(line[i+1].y-line[i].y));    
-
-	// determinant det = x1*y2 - y1*x2
-
-	float det = ((line[i].x-line[i-1].x)*(line[i+1].y-line[i].y)) + 
-		((line[i].y-line[i-1].y)*(line[i+1].x-line[i].x));       
-	
-	return atan2(det, dot)* RAD_2_DEG;  // atan2(y, x) or atan2(sin, cos)
+template<typename T>
+static T clamp_val(T v, T lo, T hi) {
+	return v < lo ? lo : (v > hi ? hi : v);
 }
 
-int Helios::draw(std::vector <point> &points){
-	line=points;
+// Convert normalised point (-1..1) to DAC coordinates (0..65535)
+static HeliosPointHighRes toDAC(float x, float y, uint8_t r, uint8_t g, uint8_t b,
+								const point& centre, int intensity) {
+	HeliosPointHighRes hp;
+	hp.x = (uint16_t)clamp_val(int((x + centre.x + 1.0f) * 32767.5f), 0, 0xFFFF);
+	hp.y = (uint16_t)clamp_val(int((y + centre.y + 1.0f) * 32767.5f), 0, 0xFFFF);
+	hp.r = (uint16_t)clamp_val(int(r * intensity / 255.0f * 257.0f), 0, 0xFFFF);
+	hp.g = (uint16_t)clamp_val(int(g * intensity / 255.0f * 257.0f), 0, 0xFFFF);
+	hp.b = (uint16_t)clamp_val(int(b * intensity / 255.0f * 257.0f), 0, 0xFFFF);
+	return hp;
+}
+
+// Blank version (colour = 0)
+static HeliosPointHighRes toDACBlank(float x, float y, const point& centre) {
+	HeliosPointHighRes hp;
+	hp.x = (uint16_t)clamp_val(int((x + centre.x + 1.0f) * 32767.5f), 0, 0xFFFF);
+	hp.y = (uint16_t)clamp_val(int((y + centre.y + 1.0f) * 32767.5f), 0, 0xFFFF);
+	hp.r = hp.g = hp.b = 0;
+	return hp;
+}
+
+static float getLineDegreesAtIndex(vector<point>& line, int i) {
+	if (i < 1 || i > (int)(line.size() - 2)) {
+		return 0.0f;
+	}
+	float dot = ((line[i].x - line[i-1].x) * (line[i+1].x - line[i].x)) +
+				((line[i].y - line[i-1].y) * (line[i+1].y - line[i].y));
+	float det = ((line[i].x - line[i-1].x) * (line[i+1].y - line[i].y)) -
+				((line[i].y - line[i-1].y) * (line[i+1].x - line[i].x));
+	return atan2(det, dot) * RAD_2_DEG;
+}
+
+int Helios::draw(std::vector<point>& points) {
+	line = points;
 	return draw();
 }
 
-int Helios::draw(){
+int Helios::draw() {
+	if (line.empty()) return -2;
 
-    int xoffs=output_centre.x;
-    int yoffs=output_centre.y;
+	// Subdivide spacing in normalised coords
+	// User-facing subdivide is in legacy 12-bit units; convert to -1..1 range
+	float subdiv_norm = subdivide / 2048.0f;
 
-    //save data
-    vector <HeliosPoint> points;
+	vector<HeliosPointHighRes> points;
 
-    //insert blank points to get laser to shape starting point
-    for (int l=0;l<blank_num;l++){
-        points.push_back(HeliosPoint{
-            (uint16_t)(line[0].x+xoffs),
-            (uint16_t)(line[0].y+yoffs),
-            (uint8_t)(0),
-            (uint8_t)(0),
-            (uint8_t)(0),
-            (uint8_t)255}
-            );
-    }
+	// Blank points to position laser at start
+	for (int l = 0; l < blank_num; l++) {
+		points.push_back(toDACBlank(line[0].x, line[0].y, output_centre));
+	}
 
+	// Step through line points
+	for (int i = 0; i < (int)line.size(); i++) {
 
-    //step through line points
-    int i;
-    for (i=0;i<line.size();i++){
-        	            
-        float angle=abs(getLineDegreesAtIndex(line,i));
-        //cout << "point "<<i<<" - "<<angle<<" degrees, inserting "<<(angle>max_angle?((angle/180)*blank_num):0)<<" dwell points"<<endl;
-            
-        //insert dwell points to wait on a corner for laser to change direction
-        int num_dwellpoints=0;
+		float angle = std::abs(getLineDegreesAtIndex(line, i));
 
-        if (i==line.size()-1) {
-        	num_dwellpoints=blank_num/2;
-        }
-        	
-        if (angle>max_angle) {
-        	num_dwellpoints=((angle/180)*blank_num);
-        }
+		// Dwell points at corners for galvo settling
+		int num_dwellpoints = 0;
 
-    	for (int l=0;l<num_dwellpoints;l++){
-            points.push_back(HeliosPoint{
-                (uint16_t)(line[i].x+xoffs),
-                (uint16_t)(line[i].y+yoffs),
-                (uint8_t)(line[i].r*intensity/255.0),
-                (uint8_t)(line[i].g*intensity/255.0),
-                (uint8_t)(line[i].b*intensity/255.0),
-                (uint8_t)255}
-                );
-        }
+		if (i == (int)line.size() - 1) {
+			num_dwellpoints = blank_num / 2;
+		}
 
-        if (i+1<line.size()){
-	        float dist=point(line[i]).distance(point(line[i+1]));
-	        int inserted=0;
-	        for (float j=0;j<dist;j+=subdivide){
-	        	inserted++;
-	            //draw way points
-	            float amt=j/dist;
-	            points.push_back(HeliosPoint{
-	                (uint16_t)((line[i].x*(1.0-amt))+(line[i+1].x*amt)+xoffs),
-	                (uint16_t)((line[i].y*(1.0-amt))+(line[i+1].y*amt)+yoffs),
-	                (uint8_t)((((line[i].r*(1.0-amt))+(line[i+1].r*amt))*intensity)/255.0),
-	                (uint8_t)((((line[i].g*(1.0-amt))+(line[i+1].g*amt))*intensity)/255.0),
-	                (uint8_t)((((line[i].b*(1.0-amt))+(line[i+1].b*amt))*intensity)/255.0),
-	                (uint8_t)255}
-	            );
-	        }
-	        //cout << "segment "<<i<<" - "<<dist<<" length, inserted "<<inserted<<" points"<<endl;
-	    }
-    }
+		if (angle > max_angle) {
+			num_dwellpoints = (int)((angle / 180.0f) * blank_num);
+		}
 
-    for (auto& p:points){ //avoid problems with excessive scale
-        p.x=min((uint16_t)0xfff,p.x);
-        p.y=min((uint16_t)0xfff,p.y);
-    }
+		for (int l = 0; l < num_dwellpoints; l++) {
+			points.push_back(toDAC(line[i].x, line[i].y,
+								   line[i].r, line[i].g, line[i].b,
+								   output_centre, intensity));
+		}
 
-	if (device!=HELIOS_NODEVICE){
-    	if (enabled){
-    		while (!dac.GetStatus(device)); //timeout for this?
-	        int ret=dac.WriteFrame(device, pps, HELIOS_FLAGS_DEFAULT, &points[0], min(HELIOS_MAX_POINTS,(int)points.size()));
-	        if (ret==HELIOS_SUCCESS){
-	        	return points.size();
-	        }
-	        return ret;
-	    }
+		// Interpolate waypoints between this point and the next
+		if (i + 1 < (int)line.size()) {
+			float dist = line[i].distance(line[i + 1]);
+			for (float j = 0; j < dist; j += subdiv_norm) {
+				float amt = j / dist;
+				float ix = line[i].x * (1.0f - amt) + line[i+1].x * amt;
+				float iy = line[i].y * (1.0f - amt) + line[i+1].y * amt;
+				uint8_t ir = (uint8_t)(line[i].r * (1.0f - amt) + line[i+1].r * amt);
+				uint8_t ig = (uint8_t)(line[i].g * (1.0f - amt) + line[i+1].g * amt);
+				uint8_t ib = (uint8_t)(line[i].b * (1.0f - amt) + line[i+1].b * amt);
+				points.push_back(toDAC(ix, iy, ir, ig, ib, output_centre, intensity));
+			}
+		}
+	}
+
+	if (device != HELIOS_NODEVICE && enabled) {
+		// Poll GetStatus with timeout (avoid blocking indefinitely)
+		int timeout = 100;
+		while (!dac.GetStatus(device) && --timeout > 0) {
+			std::this_thread::sleep_for(std::chrono::milliseconds(1));
+		}
+		if (timeout <= 0) return -3;
+
+		int numPoints = std::min(HELIOS_MAX_POINTS, (int)points.size());
+		int ret = dac.WriteFrameHighResolution(device, pps, HELIOS_FLAGS_DEFAULT,
+											   points.data(), numPoints);
+		if (ret == HELIOS_SUCCESS) {
+			return (int)points.size();
+		}
+		return ret;
 	}
 
 	return -2;
